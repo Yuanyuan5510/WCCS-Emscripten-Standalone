@@ -64,7 +64,7 @@ The script automatically extracts the public functions from `include/wccs.h`, sy
 The standalone build uses the default `dlmalloc` and does not enable the experimental `emmalloc`, in order to preserve reliable memory allocation behavior.
 
 ## Testing
-Use TEST.html for testing, or TEST-zh.html
+Use [TEST.html](TEST.html) for testing, or [TEST-zh.html](TEST-zh.html)
 
 ## Usage examples
 

@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>WCCS standalone WASM 测试</title>
+<style>
+  body { font-family: ui-monospace, Menlo, monospace; max-width: 1040px; margin: 2em auto; padding: 0 1em; color: #222; }
+  h1 { font-size: 1.25em; }
+  h2 { font-size: 1.05em; margin-top: 1.2em; }
+  .box { border: 1px solid #d0d7de; padding: 1em; margin: 1em 0; border-radius: 8px; background: #fafbfc; }
+  .ok { color: #0a7d32; font-weight: 600; }
+  .err { color: #b3261e; font-weight: 600; }
+  .warn { color: #9a6700; font-weight: 600; }
+  .muted { color: #666; }
+  label { display: inline-block; min-width: 10em; }
+  input[type=number], input[type=text] { width: 14em; padding: .2em .3em; }
+  button { padding: .4em 1em; cursor: pointer; margin-right: .5em; }
+  pre { background: #fff; padding: .8em; overflow: auto; max-height: 300px; border: 1px solid #eee; font-size: .85em; }
+  table { border-collapse: collapse; width: 100%; margin-top: .5em; }
+  td, th { border: 1px solid #ddd; padding: .3em .6em; text-align: left; font-size: .85em; }
+  th { background: #f0f2f5; }
+  code { background: #eef1f4; padding: .1em .3em; border-radius: 3px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 1em; }
+  @media (max-width: 720px) { .cols { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+
+<h1>WCCS standalone WASM 测试</h1>
+<p class="muted">从本地 HTTP 服务器加载 <code>./wccs.wasm</code>，验证导出、抽样、固定向量哈希。不要用 <code>file://</code> 打开。</p>
+
+<div id="status" class="box">加载中…</div>
+
+<div id="main" style="display:none">
+
+  <div class="box">
+    <h2>导出信息</h2>
+    <div id="exports"></div>
+  </div>
+
+  <div class="box">
+    <h2>参数</h2>
+    <div class="cols">
+      <div>
+        <div><label>n（集合大小）</label><input type="number" id="n" value="10" min="1"></div>
+        <div><label>L（冷却窗口）</label><input type="number" id="L" value="3" min="0"></div>
+        <div><label>beta_q（Q32）</label><input type="text" id="beta_q" value="0"></div>
+        <div><label>alpha_q（Q32）</label><input type="text" id="alpha_q" value="0"></div>
+      </div>
+      <div>
+        <div><label>R（重建周期）</label><input type="number" id="R" value="1000" min="1"></div>
+        <div><label>seed</label><input type="text" id="seed" value="42"></div>
+        <div><label>stream_id</label><input type="text" id="stream_id" value="0"></div>
+        <div><label>抽样次数</label><input type="number" id="count" value="100" min="1"></div>
+      </div>
+    </div>
+    <div style="margin-top:.8em">
+      <button id="runFixed">① 固定向量 + SHA-256</button>
+      <button id="runL1">② L=1 连续性检验</button>
+      <button id="runFreq">③ 频率统计（1e5 次）</button>
+      <button id="runAll">全部运行</button>
+    </div>
+  </div>
+
+  <div id="results"></div>
+</div>
+
+<script type="module">
+const statusEl = document.getElementById('status');
+const mainEl   = document.getElementById('main');
+const exportsEl= document.getElementById('exports');
+const resultsEl= document.getElementById('results');
+
+function setStatus(html, cls='') { statusEl.innerHTML = html; statusEl.className = 'box ' + cls; }
+
+// ===================== 加载 =====================
+let api = null;
+
+(async () => {
+  let ex;
+  try {
+    const { instance } = await WebAssembly.instantiateStreaming(fetch('./wccs.wasm'), {});
+    ex = instance.exports;
+  } catch (e) {
+    setStatus(`<span class="err">加载失败：${e.message}</span><br>请确认通过 HTTP 访问，且 <code>wccs.wasm</code> 与页面同目录。`, 'err');
+    return;
+  }
+
+  // 兼容 standalone（无下划线）与 wasm-bindgen 胶水（有下划线）
+  const fn = (...names) => names.find(n => typeof ex[n] === 'function') ? ex[names.find(n => typeof ex[n] === 'function')] : undefined;
+  const val = (...names) => names.find(n => ex[n] !== undefined) ? ex[names.find(n => ex[n] !== undefined)] : undefined;
+
+  api = {
+    newDefault: fn('wccs_new_default', '_wccs_new_default'),
+    newRng:     fn('wccs_new',         '_wccs_new'),
+    sample:     fn('wccs_sample',      '_wccs_sample'),
+    sampleBatch:fn('wccs_sample_batch','_wccs_sample_batch'),
+    freeCtx:    fn('wccs_free',        '_wccs_free'),
+    abi:        fn('wccs_abi_version', '_wccs_abi_version'),
+    errStr:     fn('wccs_error_string','_wccs_error_string'),
+    lastErr:    fn('wccs_last_error',  '_wccs_last_error'),
+    step:       fn('wccs_step',        '_wccs_step'),
+    total:      fn('wccs_total',       '_wccs_total'),
+    malloc:     fn('malloc',           '_malloc'),
+    free:       fn('free',             '_free'),
+    memory:     val('memory'),
+  };
+
+  const missing = [];
+  if (!api.newDefault && !api.newRng) missing.push('wccs_new_default / wccs_new');
+  if (!api.sample)  missing.push('wccs_sample');
+  if (!api.freeCtx) missing.push('wccs_free');
+  if (!api.malloc)  missing.push('malloc');
+  if (!api.free)    missing.push('free');
+  if (!api.memory)  missing.push('memory');
+
+  if (missing.length) {
+    setStatus(`<span class="err">缺少必需导出：${missing.join(', ')}</span><br>
+      实际导出：<code>${Object.keys(ex).join(', ')}</code>`, 'err');
+    return;
+  }
+
+  // 优先用 new_default：浏览器无法构造 wccs_rng_t 函数指针
+  const useNew = api.newDefault || api.newRng;
+  const useNewName = api.newDefault ? 'wccs_new_default' : 'wccs_new（注意：若需要 RNG 注入，浏览器调用会失败）';
+  api.new = useNew;
+
+  let abi = '未知';
+  try { if (api.abi) abi = String(api.abi()); } catch (e) { abi = `调用失败: ${e.message}`; }
+
+  exportsEl.innerHTML = `
+    <div>API 入口：<code>${useNewName}</code></div>
+    <div>ABI 版本：<code>${abi}</code></div>
+    <div>Memory：<code>${api.memory.buffer.byteLength} bytes</code></div>
+    <div>导出列表：<code>${Object.keys(ex).join(', ')}</code></div>`;
+
+  setStatus(`加载成功 <span class="ok">✔</span>`, 'ok');
+  mainEl.style.display = '';
+
+  document.getElementById('runFixed').onclick = () => runFixed();
+  document.getElementById('runL1').onclick    = () => runL1();
+  document.getElementById('runFreq').onclick  = () => runFreq();
+  document.getElementById('runAll').onclick   = async () => { await runFixed(); await runL1(); await runFreq(); };
+})();
+
+// ===================== 工具 =====================
+function readParams() {
+  const n      = Number(document.getElementById('n').value);
+  const L      = Number(document.getElementById('L').value);
+  const R      = Number(document.getElementById('R').value);
+  const count  = Number(document.getElementById('count').value);
+  const beta_q = BigInt(document.getElementById('beta_q').value);
+  const alpha_q= BigInt(document.getElementById('alpha_q').value);
+  const seed   = BigInt(document.getElementById('seed').value);
+  const stream_id = BigInt(document.getElementById('stream_id').value);
+  if (!(n > 0)) throw new Error('n 必须 > 0');
+  if (!(R > 0)) throw new Error('R 必须 > 0');
+  if (!(count > 0)) throw new Error('count 必须 > 0');
+  return { n, L, R, count, beta_q, alpha_q, seed, stream_id };
+}
+
+// 创建上下文并抽样 count 次；返回索引数组
+function sampleWith(params, override = {}) {
+  const p = { ...params, ...override };
+  const { n, L, R, count, beta_q, alpha_q, seed, stream_id } = p;
+
+  let ctx = 0, wPtr = 0, errPtr = 0;
+  try {
+    // 权重数组 uint64_t[n]
+    wPtr = api.malloc(n * 8);
+    if (!wPtr) throw new Error('malloc(wPtr) 返回 0');
+    let wView = new BigUint64Array(api.memory.buffer, wPtr, n);
+    wView.fill(1n);
+
+    errPtr = api.malloc(4);
+    if (!errPtr) throw new Error('malloc(errPtr) 返回 0');
+    let errView = new Int32Array(api.memory.buffer, errPtr, 1);
+    errView[0] = 0;
+
+    // wccs_new_default(n, w, L, beta_q, alpha_q, R, seed, stream_id, err)
+    ctx = api.new(n, wPtr, L, beta_q, alpha_q, R, seed, stream_id, errPtr);
+    errView = new Int32Array(api.memory.buffer, errPtr, 1);
+    if (!ctx) throw new Error(`wccs_new_default 返回 NULL, err=${errView[0]}`);
+
+    const out = new Array(count);
+    for (let k = 0; k < count; k++) {
+      out[k] = api.sample(ctx, errPtr);
+      errView = new Int32Array(api.memory.buffer, errPtr, 1);
+      if (errView[0] !== 0) throw new Error(`wccs_sample[${k}] err=${errView[0]}`);
+    }
+    return out;
+  } finally {
+    if (ctx && api.freeCtx) { try { api.freeCtx(ctx); } catch {} }
+    if (wPtr) api.free(wPtr);
+    if (errPtr) api.free(errPtr);
+  }
+}
+
+async function sha256Hex(s) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+function addResult(title, html, cls='') {
+  const div = document.createElement('div');
+  div.className = 'box ' + cls;
+  div.innerHTML = `<h2>${title}</h2>${html}`;
+  resultsEl.appendChild(div);
+}
+
+function clearResults() { resultsEl.innerHTML = ''; }
+
+// ===================== 测试 ①：固定向量 =====================
+async function runFixed() {
+  clearResults();
+  let out;
+  try { out = sampleWith(readParams()); }
+  catch (e) { addResult('① 固定向量', `<span class="err">失败：${e.message}</span>`, 'err'); return; }
+
+  const sha = await sha256Hex(out.join(','));
+  const preview = out.slice(0, 30).join(', ') + (out.length > 30 ? ', …' : '');
+  addResult('① 固定向量 + SHA-256', `
+    <div>输出前 30 个：<code>${preview}</code></div>
+    <div>SHA-256：<code>${sha}</code></div>
+    <div class="muted">与 C 参考同参数输出的 SHA-256 比对。一致即 L2 可复现性成立。</div>
+    <pre>${out.join('\n')}</pre>`);
+}
+
+// ===================== 测试 ②：L=1 连续性检验 =====================
+async function runL1() {
+  let out;
+  try {
+    const p = readParams();
+    out = sampleWith(p, { L: 1, beta_q: 0n, count: Math.max(p.count, 1000) });
+  } catch (e) { addResult('② L=1 连续性检验', `<span class="err">失败：${e.message}</span>`, 'err'); return; }
+
+  let violations = 0;
+  const examples = [];
+  for (let i = 1; i < out.length; i++) {
+    if (out[i] === out[i-1]) {
+      violations++;
+      if (examples.length < 5) examples.push(`位置 ${i-1}→${i} 连续 ${out[i]}`);
+    }
+  }
+  const pass = violations === 0;
+  addResult('② L=1 连续性检验', `
+    <div>抽样 ${out.length} 次，连续相同次数：<span class="${pass ? 'ok' : 'err'}">${violations}</span></div>
+    ${pass
+      ? '<div class="ok">通过：L=1, beta_q=0 时不应出现连续相同。</div>'
+      : `<div class="err">失败。示例：${examples.join('；')}</div>`}`);
+}
+
+// ===================== 测试 ③：频率统计 =====================
+async function runFreq() {
+  let out;
+  try {
+    const p = readParams();
+    out = sampleWith(p, { count: 100000 });
+  } catch (e) { addResult('③ 频率统计', `<span class="err">失败：${e.message}</span>`, 'err'); return; }
+
+  const n = readParams().n;
+  const freq = new Array(n).fill(0);
+  for (const v of out) if (v >= 0 && v < n) freq[v]++;
+
+  const expected = out.length / n;
+  let chi2 = 0;
+  for (let i = 0; i < n; i++) {
+    const d = freq[i] - expected;
+    chi2 += (d * d) / expected;
+  }
+  const rows = freq.map((c, i) => `<tr><td>${i}</td><td>${c}</td><td>${(c / out.length * 100).toFixed(3)}%</td></tr>`).join('');
+
+  addResult('③ 频率统计（1e5 次）', `
+    <div>卡方统计量：<code>${chi2.toFixed(3)}</code>（自由度 n-1=${n-1}）</div>
+    <div class="muted">注意：有冷却约束（L）时频率不会严格均匀，卡方仅作粗略参考，不是 iid 检验。</div>
+    <table>
+      <tr><th>索引</th><th>次数</th><th>占比</th></tr>
+      ${rows}
+    </table>`);
+}
+</script>
+</body>
+</html>

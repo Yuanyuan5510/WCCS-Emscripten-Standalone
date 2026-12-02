@@ -1,0 +1,12 @@
+# Generated standalone WASM artifacts
+/dist/
+*.wasm
+
+# Editor / OS files
+.vs/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Agent workspace data (local only)
+.workbuddy/

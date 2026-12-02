@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>WCCS standalone WASM test</title>
+<style>
+  body { font-family: ui-monospace, Menlo, monospace; max-width: 1040px; margin: 2em auto; padding: 0 1em; color: #222; }
+  h1 { font-size: 1.25em; }
+  h2 { font-size: 1.05em; margin-top: 1.2em; }
+  .box { border: 1px solid #d0d7de; padding: 1em; margin: 1em 0; border-radius: 8px; background: #fafbfc; }
+  .ok { color: #0a7d32; font-weight: 600; }
+  .err { color: #b3261e; font-weight: 600; }
+  .warn { color: #9a6700; font-weight: 600; }
+  .muted { color: #666; }
+  label { display: inline-block; min-width: 10em; }
+  input[type=number], input[type=text] { width: 14em; padding: .2em .3em; }
+  button { padding: .4em 1em; cursor: pointer; margin-right: .5em; }
+  pre { background: #fff; padding: .8em; overflow: auto; max-height: 300px; border: 1px solid #eee; font-size: .85em; }
+  table { border-collapse: collapse; width: 100%; margin-top: .5em; }
+  td, th { border: 1px solid #ddd; padding: .3em .6em; text-align: left; font-size: .85em; }
+  th { background: #f0f2f5; }
+  code { background: #eef1f4; padding: .1em .3em; border-radius: 3px; }
+  .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 1em; }
+  @media (max-width: 720px) { .cols { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+
+<h1>WCCS standalone WASM test</h1>
+<p class="muted">Loads <code>./wccs.wasm</code> from a local HTTP server and verifies exports, sampling, and the fixed-vector hash. Do not open via <code>file://</code>.</p>
+
+<div id="status" class="box">Loading…</div>
+
+<div id="main" style="display:none">
+
+  <div class="box">
+    <h2>Exports</h2>
+    <div id="exports"></div>
+  </div>
+
+  <div class="box">
+    <h2>Parameters</h2>
+    <div class="cols">
+      <div>
+        <div><label>n (set size)</label><input type="number" id="n" value="10" min="1"></div>
+        <div><label>L (cooldown window)</label><input type="number" id="L" value="3" min="0"></div>
+        <div><label>beta_q (Q32)</label><input type="text" id="beta_q" value="0"></div>
+        <div><label>alpha_q (Q32)</label><input type="text" id="alpha_q" value="0"></div>
+      </div>
+      <div>
+        <div><label>R (rebuild period)</label><input type="number" id="R" value="1000" min="1"></div>
+        <div><label>seed</label><input type="text" id="seed" value="42"></div>
+        <div><label>stream_id</label><input type="text" id="stream_id" value="0"></div>
+        <div><label>Sample count</label><input type="number" id="count" value="100" min="1"></div>
+      </div>
+    </div>
+    <div style="margin-top:.8em">
+      <button id="runFixed">① Fixed vector + SHA-256</button>
+      <button id="runL1">② L=1 continuity check</button>
+      <button id="runFreq">③ Frequency stats (1e5)</button>
+      <button id="runAll">Run all</button>
+    </div>
+  </div>
+
+  <div id="results"></div>
+</div>
+
+<script type="module">
+const statusEl = document.getElementById('status');
+const mainEl   = document.getElementById('main');
+const exportsEl= document.getElementById('exports');
+const resultsEl= document.getElementById('results');
+
+function setStatus(html, cls='') { statusEl.innerHTML = html; statusEl.className = 'box ' + cls; }
+
+// ===================== Loading =====================
+let api = null;
+
+(async () => {
+  let ex;
+  try {
+    const { instance } = await WebAssembly.instantiateStreaming(fetch('./wccs.wasm'), {});
+    ex = instance.exports;
+  } catch (e) {
+    setStatus(`<span class="err">Load failed: ${e.message}</span><br>Please confirm you are accessing via HTTP, and that <code>wccs.wasm</code> is in the same directory as this page.`, 'err');
+    return;
+  }
+
+  // Compatible with both standalone (no underscore) and wasm-bindgen glue (with underscore)
+  const fn = (...names) => names.find(n => typeof ex[n] === 'function') ? ex[names.find(n => typeof ex[n] === 'function')] : undefined;
+  const val = (...names) => names.find(n => ex[n] !== undefined) ? ex[names.find(n => ex[n] !== undefined)] : undefined;
+
+  api = {
+    newDefault: fn('wccs_new_default', '_wccs_new_default'),
+    newRng:     fn('wccs_new',         '_wccs_new'),
+    sample:     fn('wccs_sample',      '_wccs_sample'),
+    sampleBatch:fn('wccs_sample_batch','_wccs_sample_batch'),
+    freeCtx:    fn('wccs_free',        '_wccs_free'),
+    abi:        fn('wccs_abi_version', '_wccs_abi_version'),
+    errStr:     fn('wccs_error_string','_wccs_error_string'),
+    lastErr:    fn('wccs_last_error',  '_wccs_last_error'),
+    step:       fn('wccs_step',        '_wccs_step'),
+    total:      fn('wccs_total',       '_wccs_total'),
+    malloc:     fn('malloc',           '_malloc'),
+    free:       fn('free',             '_free'),
+    memory:     val('memory'),
+  };
+
+  const missing = [];
+  if (!api.newDefault && !api.newRng) missing.push('wccs_new_default / wccs_new');
+  if (!api.sample)  missing.push('wccs_sample');
+  if (!api.freeCtx) missing.push('wccs_free');
+  if (!api.malloc)  missing.push('malloc');
+  if (!api.free)    missing.push('free');
+  if (!api.memory)  missing.push('memory');
+
+  if (missing.length) {
+    setStatus(`<span class="err">Missing required exports: ${missing.join(', ')}</span><br>
+      Actual exports: <code>${Object.keys(ex).join(', ')}</code>`, 'err');
+    return;
+  }
+
+  // Prefer new_default: the browser cannot construct a wccs_rng_t function pointer
+  const useNew = api.newDefault || api.newRng;
+  const useNewName = api.newDefault ? 'wccs_new_default' : 'wccs_new (note: if RNG injection is needed, browser calls will fail)';
+  api.new = useNew;
+
+  let abi = 'unknown';
+  try { if (api.abi) abi = String(api.abi()); } catch (e) { abi = `call failed: ${e.message}`; }
+
+  exportsEl.innerHTML = `
+    <div>API entry: <code>${useNewName}</code></div>
+    <div>ABI version: <code>${abi}</code></div>
+    <div>Memory: <code>${api.memory.buffer.byteLength} bytes</code></div>
+    <div>Exports: <code>${Object.keys(ex).join(', ')}</code></div>`;
+
+  setStatus(`Loaded successfully <span class="ok">✔</span>`, 'ok');
+  mainEl.style.display = '';
+
+  document.getElementById('runFixed').onclick = () => runFixed();
+  document.getElementById('runL1').onclick    = () => runL1();
+  document.getElementById('runFreq').onclick  = () => runFreq();
+  document.getElementById('runAll').onclick   = async () => { await runFixed(); await runL1(); await runFreq(); };
+})();
+
+// ===================== Utilities =====================
+function readParams() {
+  const n      = Number(document.getElementById('n').value);
+  const L      = Number(document.getElementById('L').value);
+  const R      = Number(document.getElementById('R').value);
+  const count  = Number(document.getElementById('count').value);
+  const beta_q = BigInt(document.getElementById('beta_q').value);
+  const alpha_q= BigInt(document.getElementById('alpha_q').value);
+  const seed   = BigInt(document.getElementById('seed').value);
+  const stream_id = BigInt(document.getElementById('stream_id').value);
+  if (!(n > 0)) throw new Error('n must be > 0');
+  if (!(R > 0)) throw new Error('R must be > 0');
+  if (!(count > 0)) throw new Error('count must be > 0');
+  return { n, L, R, count, beta_q, alpha_q, seed, stream_id };
+}
+
+// Create a context and sample `count` times; returns an array of indices
+function sampleWith(params, override = {}) {
+  const p = { ...params, ...override };
+  const { n, L, R, count, beta_q, alpha_q, seed, stream_id } = p;
+
+  let ctx = 0, wPtr = 0, errPtr = 0;
+  try {
+    // Weight array uint64_t[n]
+    wPtr = api.malloc(n * 8);
+    if (!wPtr) throw new Error('malloc(wPtr) returned 0');
+    let wView = new BigUint64Array(api.memory.buffer, wPtr, n);
+    wView.fill(1n);
+
+    errPtr = api.malloc(4);
+    if (!errPtr) throw new Error('malloc(errPtr) returned 0');
+    let errView = new Int32Array(api.memory.buffer, errPtr, 1);
+    errView[0] = 0;
+
+    // wccs_new_default(n, w, L, beta_q, alpha_q, R, seed, stream_id, err)
+    ctx = api.new(n, wPtr, L, beta_q, alpha_q, R, seed, stream_id, errPtr);
+    errView = new Int32Array(api.memory.buffer, errPtr, 1);
+    if (!ctx) throw new Error(`wccs_new_default returned NULL, err=${errView[0]}`);
+
+    const out = new Array(count);
+    for (let k = 0; k < count; k++) {
+      out[k] = api.sample(ctx, errPtr);
+      errView = new Int32Array(api.memory.buffer, errPtr, 1);
+      if (errView[0] !== 0) throw new Error(`wccs_sample[${k}] err=${errView[0]}`);
+    }
+    return out;
+  } finally {
+    if (ctx && api.freeCtx) { try { api.freeCtx(ctx); } catch {} }
+    if (wPtr) api.free(wPtr);
+    if (errPtr) api.free(errPtr);
+  }
+}
+
+async function sha256Hex(s) {
+  const b = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+  return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('');
+}
+
+function addResult(title, html, cls='') {
+  const div = document.createElement('div');
+  div.className = 'box ' + cls;
+  div.innerHTML = `<h2>${title}</h2>${html}`;
+  resultsEl.appendChild(div);
+}
+
+function clearResults() { resultsEl.innerHTML = ''; }
+
+// ===================== Test ①: Fixed vector =====================
+async function runFixed() {
+  clearResults();
+  let out;
+  try { out = sampleWith(readParams()); }
+  catch (e) { addResult('① Fixed vector', `<span class="err">Failed: ${e.message}</span>`, 'err'); return; }
+
+  const sha = await sha256Hex(out.join(','));
+  const preview = out.slice(0, 30).join(', ') + (out.length > 30 ? ', …' : '');
+  addResult('① Fixed vector + SHA-256', `
+    <div>First 30 outputs: <code>${preview}</code></div>
+    <div>SHA-256: <code>${sha}</code></div>
+    <div class="muted">Compare against the SHA-256 of the C reference output with the same parameters. A match means L2 reproducibility holds.</div>
+    <pre>${out.join('\n')}</pre>`);
+}
+
+// ===================== Test ②: L=1 continuity check =====================
+async function runL1() {
+  let out;
+  try {
+    const p = readParams();
+    out = sampleWith(p, { L: 1, beta_q: 0n, count: Math.max(p.count, 1000) });
+  } catch (e) { addResult('② L=1 continuity check', `<span class="err">Failed: ${e.message}</span>`, 'err'); return; }
+
+  let violations = 0;
+  const examples = [];
+  for (let i = 1; i < out.length; i++) {
+    if (out[i] === out[i-1]) {
+      violations++;
+      if (examples.length < 5) examples.push(`at positions ${i-1}→${i}, repeated ${out[i]}`);
+    }
+  }
+  const pass = violations === 0;
+  addResult('② L=1 continuity check', `
+    <div>Sampled ${out.length} times, consecutive identical count: <span class="${pass ? 'ok' : 'err'}">${violations}</span></div>
+    ${pass
+      ? '<div class="ok">Pass: with L=1 and beta_q=0, consecutive identical values should not occur.</div>'
+      : `<div class="err">Failed. Examples: ${examples.join('; ')}</div>`}`);
+}
+
+// ===================== Test ③: Frequency stats =====================
+async function runFreq() {
+  let out;
+  try {
+    const p = readParams();
+    out = sampleWith(p, { count: 100000 });
+  } catch (e) { addResult('③ Frequency stats', `<span class="err">Failed: ${e.message}</span>`, 'err'); return; }
+
+  const n = readParams().n;
+  const freq = new Array(n).fill(0);
+  for (const v of out) if (v >= 0 && v < n) freq[v]++;
+
+  const expected = out.length / n;
+  let chi2 = 0;
+  for (let i = 0; i < n; i++) {
+    const d = freq[i] - expected;
+    chi2 += (d * d) / expected;
+  }
+  const rows = freq.map((c, i) => `<tr><td>${i}</td><td>${c}</td><td>${(c / out.length * 100).toFixed(3)}%</td></tr>`).join('');
+
+  addResult('③ Frequency stats (1e5 samples)', `
+    <div>Chi-square statistic: <code>${chi2.toFixed(3)}</code> (degrees of freedom n-1=${n-1})</div>
+    <div class="muted">Note: with a cooldown constraint (L), frequencies will not be strictly uniform; chi-square is only a rough reference, not an iid test.</div>
+    <table>
+      <tr><th>Index</th><th>Count</th><th>Share</th></tr>
+      ${rows}
+    </table>`);
+}
+</script>
+</body>
+</html>

@@ -1,76 +1,74 @@
-# WCCS Emscripten Standalone
+WCCS Emscripten Standalone
 
-基于 **WCCS 1.0.3** 的独立 WebAssembly 构建，交付一个零导入、无 JavaScript 胶水的 `wccs.wasm`。
+A standalone WebAssembly build based on WCCS 1.0.3, delivering a zero-import, JavaScript-glue-free wccs.wasm.
 
-- **上游项目**：[Yuanyuan5510/WCCS](https://github.com/Yuanyuan5510/WCCS)
-- **上游版本**：`1.0.3`（C ABI 1）
-- **上游许可证**：Apache-2.0，见 [LICENSE](LICENSE)
-- **本仓库定位**：只保留 WCCS 的 C 核心、公开 ABI 与 standalone WASM 构建；不包含原生 SDK、语言绑定或包管理器发布流程。
+• Upstream project: https://github.com/Yuanyuan5510/WCCS
 
-## 产物
+• Upstream version: 1.0.3 (C ABI 1)
 
-| 文件 | 说明 |
-|---|---|
-| `dist/wccs.wasm` | 发布产物，`-Oz` 优化，无调试信息 |
-| `dist/wccs.debug.wasm` | 可选调试产物，由 `--debug` 生成 |
+• Upstream license: Apache-2.0, see LICENSE
 
-已验证：
+• Repository scope: keeps only the WCCS C core, the public ABI, and the standalone WASM build; no native SDK, language bindings, or package-manager release workflow are included.
 
-- WebAssembly 导入表为空，可用空对象 `{}` 直接实例化。
-- 导出 `memory`、`malloc`、`free` 和 `include/wccs.h` 中全部 14 个公开函数。
-- 批量抽样与逐次抽样结果一致，相同参数可重复得到相同序列。
-- 当前 Emscripten 7.0.1 下发布产物为 **10,565 字节**。
+Artifacts
 
-> Emscripten 4+ 的 standalone 导出使用 C 符号原名（如 `wccs_sample`、`malloc`）；部分旧版本使用前导下划线（如 `_wccs_sample`、`_malloc`）。构建脚本兼容两种形式，调用时应以 `WebAssembly.Module.exports()` 的实际结果为准。
+File Description
 
-## 构建
+dist/wccs.wasm Release artifact, optimized with -Oz, no debug info
 
-要求：
+dist/wccs.debug.wasm Optional debug artifact, produced by --debug
 
-- Node.js 18+（仅用于构建脚本和验证，不是 WASM 运行时依赖）
-- Emscripten（已在 7.0.1 上验证；脚本兼容新旧导出命名）
-- `emcc` 在 `PATH` 中，或通过 `EMCC` 环境变量指定编译器路径
+Verified:
 
-```bash
+• The WebAssembly import table is empty, so it can be instantiated directly with an empty object {}.
+
+• Exports memory, malloc, free, and all 14 public functions from include/wccs.h.
+
+• Batch sampling and one-by-one sampling produce consistent results; identical parameters reproducibly yield identical sequences.
+
+• Under the current Emscripten 7.0.1, the release artifact is 10,565 bytes.
+
+Emscripten 4+ standalone exports use the original C symbol names (e.g. wccs_sample, malloc); some older versions use a leading underscore (e.g. _wccs_sample, _malloc). The build script is compatible with both forms; when calling, defer to the actual result of WebAssembly.Module.exports().
+
+Building
+
+Requirements:
+
+• Node.js 18+ (only used by the build script and verification, not a WASM runtime dependency)
+
+• Emscripten (verified on 7.0.1; the script is compatible with both old and new export naming)
+
+• emcc on PATH, or the compiler path specified via the EMCC environment variable
 node scripts/build.mjs
-```
-
-调试构建：
-
-```bash
+Debug build:
 node scripts/build.mjs --debug
-```
-
-自定义编译器：
-
-```bash
+Custom compiler:
 EMCC=/path/to/emcc node scripts/build.mjs
-```
 
-脚本会从 `include/wccs.h` 自动提取公开函数，同步导出列表，然后检查导入表、导出表、抽样结果、批量/逐次一致性和确定性。任何检查失败都会以非零状态退出。
 
-### 关键构建选项
+The script automatically extracts the public functions from include/wccs.h, syncs the export list, then checks the import table, export table, sampling results, batch/one-by-one consistency, and determinism. Any failed check exits with a non-zero status.
 
-```text
--sSTANDALONE_WASM=1  独立 WASM，不生成 JS 胶水
--sPURE_WASI=1        使用纯 WASI 内存增长实现，避免 env 导入
---no-entry           构建 reactor/库，不生成程序入口
+Key build options
+
+-sSTANDALONE_WASM=1   Standalone WASM, no JS glue
+-sPURE_WASI=1         Use the pure WASI memory-growth implementation to avoid env imports
+--no-entry            Build a reactor/library, no program entry
 -sALLOW_MEMORY_GROWTH=1
 -sASSERTIONS=0
--Oz                  发布体积优化
--DWCCS_NO_HOST_IO=1    standalone 下移除宿主 stderr 诊断输出
-```
+-Oz                   Release size optimization
+-DWCCS_NO_HOST_IO=1    Remove host stderr diagnostic output under standalone
 
- standalone 构建使用默认 `dlmalloc`，未启用实验性的 `emmalloc`，以保留可靠的内存分配行为。
 
-## 测试
-使用[TEST.html](TEST.html)进行测试
+The standalone build uses the default dlmalloc and does not enable the experimental emmalloc, in order to preserve reliable memory allocation behavior.
 
-## 使用示例
+Testing
 
-### 浏览器 / Deno
+Use TEST.html for testing, or TEST-zh.html
 
-```js
+Usage examples
+
+Browser / Deno
+
 const { instance } = await WebAssembly.instantiateStreaming(
   fetch("./dist/wccs.wasm"),
   {}
@@ -80,7 +78,7 @@ const ex = instance.exports;
 const n = 4;
 const weightsPtr = ex.malloc(n * 8);
 if (!weightsPtr) throw new Error("malloc failed");
-// 每次 malloc 后都重新创建视图，避免内存增长导致视图失效。
+// Recreate the view after every malloc, to avoid views being invalidated by memory growth.
 new BigUint64Array(ex.memory.buffer, weightsPtr, n).set([1n, 2n, 3n, 4n]);
 
 const errPtr = ex.malloc(4);
@@ -106,79 +104,75 @@ ex.wccs_free(ctx);
 ex.free(outPtr);
 ex.free(errPtr);
 ex.free(weightsPtr);
-```
-
-### Node.js
-
-```js
+Node.js
 const fs = require("node:fs");
 const bytes = fs.readFileSync("dist/wccs.wasm");
 const { instance } = await WebAssembly.instantiate(bytes, {});
 console.log(instance.exports.wccs_abi_version()); // 1
-```
 
-## ABI 与内存所有权
 
-- 参数和返回值中的 `uint64_t` 在 JS 中使用 `BigInt`。
-- `int32_t` 指针（如 `err`、`out`）指向 WASM 线性内存，偏移量必须按字节使用。
-- 权重是连续 `uint64_t` 数组；抽样结果是连续 `int32_t` 数组。
-- `wccs_new` / `wccs_new_default` 创建的上下文必须由 `wccs_free` 释放。
-- JS 侧通过 `malloc` 分配的缓冲区必须由同一个实例的 `free` 释放。
-- 启用内存增长后，任何 `malloc` 都可能替换底层 `ArrayBuffer`；必须在每次分配后重新创建 `TypedArray` 视图。
-- `wccs_error_string` 返回 WASM 内部静态字符串指针，不要释放。
-- 一个 `wccs_ctx` 不是线程安全的；并行使用独立上下文，并分配不同的 `stream_id`。
-- standalone 模式没有宿主 stderr，`wccs_stream_check(1)` 的警告文本被省略；模式 2 的冲突错误返回值保持不变。
+ABI and memory ownership
 
-详细契约见 [docs/ABI.md](docs/ABI.md) 与 [docs/CONTRACT.md](docs/CONTRACT.md)。
+• uint64_t in parameters and return values is used as BigInt in JS.
 
-## 上游固定向量差异
+• int32_t pointers (such as err, out) point into WASM linear memory; offsets must be used in bytes.
 
-上游 1.0.3 文档给出的前 100 个抽样结果 SHA-256 为：
+• Weights are a contiguous uint64_t array; sampling results are a contiguous int32_t array.
 
-```text
+• Contexts created by wccs_new / wccs_new_default must be freed by wccs_free.
+
+• Buffers allocated via malloc on the JS side must be freed by the free of the same instance.
+
+• After memory growth is enabled, any malloc may replace the underlying ArrayBuffer; TypedArray views must be recreated after every allocation.
+
+• wccs_error_string returns a pointer to an internal static string in WASM; do not free it.
+
+• A wccs_ctx is not thread-safe; use independent contexts in parallel and assign different stream_ids.
+
+• Standalone mode has no host stderr, so the warning text of wccs_stream_check(1) is omitted; the conflict error return value of mode 2 is unchanged.
+
+For the detailed contract, see docs/ABI.md and docs/CONTRACT.md.
+
+Upstream fixed-vector discrepancy
+
+The SHA-256 of the first 100 sampling results given in the upstream 1.0.3 documentation is:
 30776469ff25ee678e297c43e0bdaadb352340f6b53fcb0587d091209f08ba68
-```
-
-但使用上游 `v1.0.3` 的未修改 `src/wccs.c` 构建原生 MinGW 程序，实际输出为：
-
-```text
+But building a native MinGW program with the unmodified src/wccs.c from upstream v1.0.3 actually outputs:
 b0f0a71c8f4b1f341674a0d9aac0d041f560dcd936bb6ca96f49b768d2d936e5
-```
+The WASM artifact in this repository matches the native result, indicating that the discrepancy comes from a pre-existing inconsistency between the upstream documentation and implementation, not from the packaging process. To avoid silently modifying the upstream algorithm, this repository keeps the actual sequence as the regression baseline and explicitly reports this discrepancy on every build. The build script also verifies batch and one-by-one sampling consistency, so it will not treat the incorrect hash from the documentation as a pass condition.
 
-本仓库的 WASM 产物与原生结果一致，说明差异来自上游文档与实现的既有不一致，而非打包过程。为避免悄悄修改上游算法，本仓库保留实际序列作为回归基线，并在每次构建时明确报告该差异。构建脚本同时验证批量与逐次抽样一致，因此不会把文档中的错误散列当作通过条件。
-
-复现参数：
-
-```text
+Reproduction parameters:
 seed=42, stream_id=0, n=10, w=all 1,
 L=3, beta_q=0, alpha_q=0, R=1000, count=100
-散列输入：100 个索引，每个索引编码为一个 uint8 字节
-```
+Hash input: 100 indices, each index encoded as one uint8 byte
 
-## 项目裁剪说明
 
-相对上游完整仓库，本项目移除了：
+Project trimming notes
 
-- CMake 原生动态库/静态库、安装与 pkg-config/CMake 包配置。
-- C++、Rust、Python、C#、Node 原生绑定，以及 Java/Android/Apple/Flutter 工具。
-- 跨语言测试、原生测试和重复的 `single_header` / `single_source`  amalgamation。
-- 原生 SDK 构建目录、发布产物和与 standalone 无关的文档。
+Relative to the full upstream repository, this project removes:
 
-C 核心唯一必要适配是 `WCCS_NO_HOST_IO`：standalone 构建不链接宿主 stderr，以消除 WASI `fd_write` 等导入；算法、ABI 和抽样逻辑不变。`work.zh.md` 与 `Source.md` 保留为本次裁剪和打包所参考的上游资料。
+• CMake native shared/static libraries, installation, and pkg-config/CMake package configuration.
 
-## 目录结构
+• C++, Rust, Python, C# and Node native bindings, as well as Java/Android/Apple/Flutter tooling.
 
-```text
-include/wccs.h          公开 C ABI
-src/wccs.c              WCCS 1.0.3 C 核心
-scripts/build.mjs       编译、ABI 检查和抽样验证
-docs/ABI.md             ABI 说明
-docs/CONTRACT.md        行为契约
-dist/wccs.wasm          已构建的发布产物
-VERSION                上游版本 1.0.3
-LICENSE                Apache-2.0
-```
+• Cross-language tests, native tests, and the duplicated single_header / single_source amalgamation.
 
-## 许可证
+• Native SDK build directories, release artifacts, and documentation unrelated to standalone.
 
-本项目继承上游 [Apache License 2.0](LICENSE)。WCCS 上游版权归其作者所有。
+The only necessary adaptation to the C core is WCCS_NO_HOST_IO: the standalone build does not link host stderr, eliminating imports such as the WASI fd_write; the algorithm, ABI, and sampling logic are unchanged. work.zh.md and Source.md are kept as the upstream references consulted for this trimming and packaging.
+
+Directory structure
+
+include/wccs.h          Public C ABI
+src/wccs.c              WCCS 1.0.3 C core
+scripts/build.mjs       Compilation, ABI checks, and sampling verification
+docs/ABI.md             ABI description
+docs/CONTRACT.md        Behavioral contract
+dist/wccs.wasm          Built release artifact
+VERSION                 Upstream version 1.0.3
+LICENSE                 Apache-2.0
+
+
+License
+
+This project inherits the upstream LICENSE. Upstream WCCS copyright is owned by its authors.
